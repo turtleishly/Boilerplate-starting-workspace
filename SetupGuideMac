@@ -1,0 +1,64 @@
+git remote remove origin #Unlinks from boilerplate git
+Remove-Item -Recurse -Force .git #Removes .git folder, then can re-init below
+
+Initialize and commit
+git init
+git add .
+git commit -m "Initial backup"
+
+Create an empty GitHub repo (on github.com), then connect and push
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
+git push -u origin main
+
+---
+Python virtual environment setup with uv (Mac)
+
+Option 1: Full uv project (recommended - manages pyproject.toml + uv.lock + .venv)
+uv init --bare #Creates pyproject.toml without extra main.py/README.md (use `uv init` if you want those)
+uv venv #Creates .venv right away (optional: uv add / uv sync / uv run also create it automatically)
+uv add modal #Example: adds a package to pyproject.toml, updates uv.lock, and installs into .venv
+uv sync #Installs/syncs .venv from pyproject.toml and uv.lock (useful after cloning)
+uv run modal run start_jupyter.py #Runs commands using .venv without manually activating
+
+Option 2: Standalone venv only (no pyproject.toml)
+uv venv #Creates .venv (add `--python 3.12` to pick a specific Python version)
+uv pip install modal #Installs packages directly into .venv
+
+Activate / deactivate .venv in your terminal (Mac/zsh, optional when using `uv run`)
+source .venv/bin/activate
+deactivate
+
+---
+Modal + Jupyter sandbox best practices (learnings for start_jupyter.py)
+
+Use the one from Epistemic uncertainty
+
+1. Separate Modal Volumes for cache vs project outputs
+- Mount a shared cache volume at /root/cache (e.g. `models-cache-vol`) reused across all projects for re-downloadable HF weights.
+- Mount a project-specific outputs volume at /root/outputs (e.g. `<project>-outputs`) for checkpoints, CSVs, plots, etc. That way deleting one project's volume never wipes your shared model cache.
+- Set `workdir="/root/outputs"` in `Sandbox.create(...)` so relative paths in notebooks save to persistent storage automatically (anything outside mounted volumes is lost when the sandbox stops).
+- Pass non-secret config via `env={...}` (`HF_HOME`, `OUTPUT_DIR`, `PYTHONPATH`) and reserve `secrets=[...]` for actual `.env` credentials.
+
+2. Prevent wasted GPU spend and lost volume writes
+- Set both `timeout` (hard max lifetime) and `idle_timeout` (auto-shutdown when inactive).
+- Always wrap the wait/sync loop in `try ... finally: sandbox.terminate()` so crashes still stop GPU billing and cleanly commit volume writes.
+- Note GPU dtype support: prefer L4 (24GB, native bf16) or A100/H100 over T4 when running bf16 models.
+
+3. Make image builds & startup reliable
+- Use `modal.Image.debian_slim(python_version="3.11").uv_pip_install(requirements=[...])` with `requirements.txt` for faster, reproducible builds (add `.apt_install("git")` if installing packages from GitHub).
+- Pass `image=my_image` directly to `modal.Sandbox.create(...)` (Sandboxes do NOT inherit `App(image=...)`).
+- Launch Jupyter with `"python", "-m", "jupyter", "lab"` instead of bare `"jupyter"` to avoid PATH issues in uv-built images.
+- Poll `sandbox.tunnels(timeout=30)` in a retry loop with `sandbox.poll()` checks and print `stdout`/`stderr` on early exit (GPU provisioning + big image pulls can exceed Modal's default 50s tunnel timeout).
+
+4. Live-sync local code (optional)
+- Watch local `./src/**/*.py` and push changes with `sandbox.filesystem.write_text(...)` to `/root/project/src` with `PYTHONPATH=/root/project`, so IDE edits show up in notebooks via `%autoreload`.
+
+Useful Modal Volume CLI commands
+modal volume list                                        #List all volumes (projects + cache)
+modal volume ls <volume-name>                            #Browse files in a volume
+modal volume get <volume-name> /remote/path ./local/path #Download results to laptop
+modal volume put <volume-name> ./local/path /remote/path #Upload local data to volume
+modal volume rm <volume-name> /path -r                   #Delete a folder inside a volume
+modal volume delete <volume-name>                        #Delete a whole project volume
+
